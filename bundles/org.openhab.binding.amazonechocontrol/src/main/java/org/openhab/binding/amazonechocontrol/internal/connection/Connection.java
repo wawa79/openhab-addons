@@ -24,6 +24,9 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
@@ -134,6 +137,7 @@ import com.google.gson.JsonObject;
 public class Connection {
     private static final String THING_THREADPOOL_NAME = "thingHandler";
     private static final long EXPIRES_IN = 432000; // five days
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private final Logger logger = LoggerFactory.getLogger(Connection.class);
 
@@ -142,13 +146,16 @@ public class Connection {
     private final Gson gson;
 
     private LoginData loginData;
-    private CookieManager cookieManager = new CookieManager();
+    // The request builder retains this instance; clear it instead of replacing it on logout.
+    private final CookieManager cookieManager = new CookieManager();
     private final HttpRequestBuilder requestBuilder;
     private @Nullable Date verifyTime;
     private long connectionExpiryTime = 0;
     private long accessTokenExpiryTime = 0;
     private @Nullable String customerName;
     private @Nullable String accessToken;
+    // Per-login PKCE verifier; consumed by registerConnectionAsApp().
+    private @Nullable String codeVerifier;
 
     private final Map<Integer, AnnouncementWrapper> announcements = Collections.synchronizedMap(new LinkedHashMap<>());
     private final Map<Integer, TextWrapper> textToSpeeches = Collections.synchronizedMap(new LinkedHashMap<>());
@@ -175,8 +182,7 @@ public class Connection {
         this.requestBuilder = new HttpRequestBuilder(httpClient, cookieManager, gson);
         if (oldConnection != null) {
             LoginData oldLoginData = oldConnection.getLoginData();
-            this.loginData = new LoginData(cookieManager, oldLoginData.getDeviceId(), oldLoginData.getFrc(),
-                    oldLoginData.getSerial());
+            this.loginData = new LoginData(cookieManager, oldLoginData.getFrc(), oldLoginData.getSerial());
         } else {
             this.loginData = new LoginData(cookieManager);
         }
@@ -292,20 +298,25 @@ public class Connection {
         return AmazonEchoControlBindingConstants.DEFAULT_RETAIL_DOMAIN;
     }
 
-    public boolean registerConnectionAsApp(String accessToken) {
+    public boolean registerConnectionAsApp(@Nullable String authorizationCode, @Nullable String accessToken) {
         try {
-            List<CookieTO> webSiteCookies = cookieManager.getCookieStore().get(URI.create("https://www.amazon.com"))
-                    .stream().map(TOMapper::mapCookie).toList();
-
             AuthRegisterTO registerAppRequest = new AuthRegisterTO();
             registerAppRequest.registrationData.deviceSerial = loginData.getSerial();
-            registerAppRequest.authData.accessToken = accessToken;
+            if (authorizationCode != null) {
+                registerAppRequest.authData.clientId = loginData.getDeviceId();
+                registerAppRequest.authData.authorizationCode = authorizationCode;
+                registerAppRequest.authData.codeVerifier = codeVerifier;
+                registerAppRequest.authData.codeAlgorithm = "SHA-256";
+                registerAppRequest.authData.clientDomain = "DeviceLegacy";
+            } else {
+                registerAppRequest.authData.accessToken = accessToken;
+            }
             registerAppRequest.userContextMap = Map.of("frc", loginData.getFrc());
-            registerAppRequest.cookies.webSiteCookies = webSiteCookies;
+            registerAppRequest.cookies.webSiteCookies = List.of();
 
             AuthRegisterResponseTO registerAppResponse = requestBuilder.post("https://api.amazon.com/auth/register")
                     .withContent(registerAppRequest)
-                    .withHeaders(Map.of("x-amzn-identity-auth-domain", "api.amazon.com")).syncSend(
+                    .withHeaders(Map.of("x-amzn-identity-auth-domain", "api.amazon.com")).retry(false).syncSend(
                             org.openhab.binding.amazonechocontrol.internal.dto.response.AuthRegisterTO.class).response;
 
             AuthRegisterTokensTO tokens = registerAppResponse.success.tokens;
@@ -443,9 +454,26 @@ public class Connection {
         return loginData.getLoginTime() != null;
     }
 
+    private static String newCodeVerifier() {
+        byte[] bytes = new byte[32];
+        SECURE_RANDOM.nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    private static String codeChallenge(String verifier) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(verifier.getBytes(StandardCharsets.US_ASCII));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 algorithm not available", e);
+        }
+    }
+
     public String getLoginPage() throws ConnectionException {
         // clear session data
         logout(false);
+        codeVerifier = newCodeVerifier();
 
         logger.debug("Start Login to {}", getAlexaServer());
 
@@ -467,7 +495,9 @@ public class Connection {
                 + "&openid.ns.oa2=http://www.amazon.com/ap/ext/oauth/2" //
                 + "&openid.oa2.client_id=device:" + loginData.getDeviceId() //
                 + "&openid.ns.pape=http://specs.openid.net/extensions/pape/1.0" //
-                + "&openid.oa2.response_type=token" //
+                + "&openid.oa2.response_type=code" //
+                + "&openid.oa2.code_challenge_method=S256" //
+                + "&openid.oa2.code_challenge=" + codeChallenge(codeVerifier) //
                 + "&openid.ns=http://specs.openid.net/auth/2.0&openid.pape.max_auth_age=0" //
                 + "&openid.oa2.scope=device_auth_access";
 
@@ -497,11 +527,10 @@ public class Connection {
     }
 
     public void logout(boolean reset) {
+        cookieManager.getCookieStore().removeAll();
         if (reset) {
-            cookieManager = new CookieManager();
             loginData = new LoginData(cookieManager);
         } else {
-            cookieManager.getCookieStore().removeAll();
             // reset all members
             loginData.setRefreshToken(null);
             loginData.setLoginTime(null);
