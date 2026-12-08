@@ -384,11 +384,15 @@ public class AmazonEchoControlServlet extends HttpServlet {
                 if (location.contains("/ap/maplanding")) {
                     try {
                         URI oAuthRedirectUri = new URI(location);
-                        String accessToken = getQueryMap(oAuthRedirectUri.getQuery()).get("openid.oa2.access_token");
-                        if (accessToken == null) {
+                        Map<String, String> query = getQueryMap(oAuthRedirectUri.getQuery());
+                        String authorizationCode = query.get("openid.oa2.authorization_code");
+                        String accessToken = query.get("openid.oa2.access_token");
+                        logger.debug("Login redirect to '{}' carried authorization_code={}, access_token={}",
+                                retailDomain, authorizationCode != null, accessToken != null);
+                        if (authorizationCode == null && accessToken == null) {
                             returnError(resp, uriParts,
-                                    "Login to '" + retailDomain + "' failed: Could not extract accessToken.");
-                        } else if (connection.registerConnectionAsApp(accessToken)) {
+                                    "Login to '" + retailDomain + "' failed: neither authorization code nor access token.");
+                        } else if (connection.registerConnectionAsApp(authorizationCode, accessToken)) {
                             accountHandler.setConnection(connection);
                             resp.sendRedirect(SERVLET_PATH + "/" + uriParts.account());
                             // createAccountPage(resp, uriParts, accountHandler, connection);
