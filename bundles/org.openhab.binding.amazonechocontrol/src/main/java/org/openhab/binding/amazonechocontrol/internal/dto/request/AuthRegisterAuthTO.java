@@ -25,9 +25,21 @@ import com.google.gson.annotations.SerializedName;
 public class AuthRegisterAuthTO {
     @SerializedName("access_token")
     public @Nullable String accessToken;
+    @SerializedName("client_id")
+    public @Nullable String clientId;
+    @SerializedName("authorization_code")
+    public @Nullable String authorizationCode;
+    @SerializedName("code_verifier")
+    public @Nullable String codeVerifier;
+    @SerializedName("code_algorithm")
+    public @Nullable String codeAlgorithm;
+    @SerializedName("client_domain")
+    public @Nullable String clientDomain;
 
     @Override
     public @NonNull String toString() {
-        return "AuthRegisterAuthTO{accessToken='" + accessToken + "'}";
+        // Tokens and authorization material are secrets.
+        return "AuthRegisterAuthTO{clientId='" + clientId + "', codeAlgorithm='" + codeAlgorithm
+                + "', clientDomain='" + clientDomain + "'}";
     }
 }
