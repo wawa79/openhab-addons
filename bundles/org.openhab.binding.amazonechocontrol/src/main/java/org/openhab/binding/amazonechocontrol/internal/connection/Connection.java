@@ -473,7 +473,8 @@ public class Connection {
     public String getLoginPage() throws ConnectionException {
         // clear session data
         logout(false);
-        codeVerifier = newCodeVerifier();
+        String verifier = newCodeVerifier();
+        codeVerifier = verifier;
 
         logger.debug("Start Login to {}", getAlexaServer());
 
@@ -497,11 +498,16 @@ public class Connection {
                 + "&openid.ns.pape=http://specs.openid.net/extensions/pape/1.0" //
                 + "&openid.oa2.response_type=code" //
                 + "&openid.oa2.code_challenge_method=S256" //
-                + "&openid.oa2.code_challenge=" + codeChallenge(codeVerifier) //
+                + "&openid.oa2.code_challenge=" + codeChallenge(verifier) //
                 + "&openid.ns=http://specs.openid.net/auth/2.0&openid.pape.max_auth_age=0" //
                 + "&openid.oa2.scope=device_auth_access";
 
-        return requestBuilder.get(url).withHeader("authority", "www.amazon.com").syncSend(String.class);
+        @Nullable String response = requestBuilder.get(url).withHeader("authority", "www.amazon.com")
+                .syncSend(String.class);
+        if (response == null) {
+            throw new ConnectionException("Amazon login page response is empty");
+        }
+        return response;
     }
 
     public boolean verifyLogin() throws ConnectionException {
